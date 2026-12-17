@@ -1,4 +1,5 @@
 const CONFIG = {
+  PROTOCOL_VERSION: 2,
   SUSPENDED_SEAT: 26,
   TIME_ZONE: 'Asia/Taipei',
   MAX_LATE_DAYS: 3,
@@ -10,15 +11,37 @@ const CONFIG = {
   }
 };
 
+// Run once from the editor of the script attached to the intended spreadsheet.
+// A web app has no active spreadsheet, so it uses this stored ID thereafter.
+function initializeForThisSheet() {
+  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  if (!spreadsheet) throw new Error('請從正式收作業試算表的「擴充功能 → Apps Script」執行此函式');
+  const properties = PropertiesService.getScriptProperties();
+  const existingId = properties.getProperty('DATA_SPREADSHEET_ID');
+  if (existingId && existingId !== spreadsheet.getId()) throw new Error('現有資料表 ID 不同，已停止設定，避免寫入錯誤表格');
+  properties.setProperty('DATA_SPREADSHEET_ID', spreadsheet.getId());
+  return '已連結正式試算表；請確認 2026-11-16 分頁的座號與姓名名單仍適用。';
+}
+
 function doGet(e) {
   const params = e && e.parameter ? e.parameter : {};
-  if (params.action === 'status' || params.action === 'recentAssignments') {
+  if (params.action === 'health') {
+    return jsonOutput_({ ok: true, protocolVersion: CONFIG.PROTOCOL_VERSION,
+      spreadsheetConfigured: Boolean(PropertiesService.getScriptProperties().getProperty('DATA_SPREADSHEET_ID')) });
+  }
+  if (params.action === 'status' || params.action === 'recentAssignments' || params.action === 'receipt') {
     const callback = String(params.callback || 'callback');
     if (!/^[A-Za-z_$][0-9A-Za-z_$\.]{0,80}$/.test(callback)) {
       return jsonOutput_({ ok: false, error: 'callback 格式不正确' });
     }
     let value;
-    if (params.action === 'recentAssignments') {
+    if (params.action === 'receipt') {
+      try {
+        value = getReceipt_(JSON.parse(params.record || '{}'));
+      } catch (error) {
+        value = { ok: false, error: String(error && error.message || error) };
+      }
+    } else if (params.action === 'recentAssignments') {
       try {
         value = { ok: true, assignments: getRecentAssignments_() };
       } catch (error) {
@@ -109,14 +132,21 @@ function cacheResponse_(requestId, response) {
 
 function saveAssignment_(data) {
   const properties = PropertiesService.getScriptProperties();
-  const roster = loadRoster_(properties);
   const completedAt = new Date(data.completedAt);
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) throw new Error('系统正在保存另一笔登记，请稍后再试');
   try {
     const spreadsheet = getOrCreateDataSpreadsheet_(properties);
+    const roster = loadRoster_(properties, spreadsheet);
     const indexSheet = ensureIndexSheet_(spreadsheet);
+    // A receipt in the same index row makes a repeated request safe after a lost response.
+    const receipt = getReceiptFromIndex_(indexSheet, data);
+    if (receipt.saved) return { id: spreadsheet.getId(), url: spreadsheet.getUrl(), detailSheetName: receipt.detailSheetName, message: '此筆登記已在雲端' };
+    if (receipt.uncertain) throw new Error('找到相似紀錄，請先人工核對，未自動重複寫入');
     const dailySheet = getOrCreateDailySheet_(spreadsheet, completedAt);
+    if (dailySheet.getRange(1, 11, Math.max(1, dailySheet.getLastRow()), 1).getDisplayValues().some(row => row[0] === data.id)) {
+      throw new Error('此筆已寫入日期分頁但總覽缺少索引，請先人工核對；未重複寫入');
+    }
     const blockStartRow = writeDailyBlock_(dailySheet, data, roster, completedAt);
     appendIndexRow_(indexSheet, dailySheet, blockStartRow, data, completedAt);
     SpreadsheetApp.flush();
@@ -137,6 +167,9 @@ function saveLateSubmission_(data) {
     const indexSheet = ensureIndexSheet_(spreadsheet);
     const dailySheet = spreadsheet.getSheetByName(data.originalDate);
     if (!dailySheet) throw new Error(`找不到 ${data.originalDate} 的原始收件分页`);
+    if (dailySheet.getRange(1, 11, Math.max(1, dailySheet.getLastRow()), 1).getDisplayValues().some(row => row[0] === data.id)) {
+      return { id: spreadsheet.getId(), url: spreadsheet.getUrl(), detailSheetName: dailySheet.getName(), message: '此筆補交已在雲端' };
+    }
     const startRow = findAssignmentBlock_(dailySheet, data.assignmentName, data.collectionGroup || 'all');
     if (!startRow) throw new Error('在原收件日找不到这个作业名称');
 
@@ -149,6 +182,14 @@ function saveLateSubmission_(data) {
       .setFontWeight('bold').setBackground('#F8DF93');
 
     const seats = data.lateSeats.slice().sort((a, b) => a - b);
+    // Validate the whole batch before changing the first student's status.
+    seats.forEach(seat => {
+      const seatRow = startRow + 8 + seat - 1;
+      if (Number(dailySheet.getRange(seatRow, 1).getValue()) !== seat ||
+          String(dailySheet.getRange(seatRow, 3).getDisplayValue()).trim() !== '缺交') {
+        throw new Error(`${seat} 號目前無法補登，整批未寫入`);
+      }
+    });
     seats.forEach(seat => {
       const seatRow = startRow + 8 + seat - 1;
       if (Number(dailySheet.getRange(seatRow, 1).getValue()) !== seat) {
@@ -180,6 +221,10 @@ function saveLateSubmission_(data) {
     refreshIndexRow_(indexSheet, dailySheet, startRow, getIndexAssignmentLabel_(data), summary);
     ensureLateConditionalFormatting_(dailySheet, startRow);
     SpreadsheetApp.flush();
+    // Only the completed batch receives a durable receipt. A partial failure stays uncertain.
+    const receiptRow = startRow + 8 + seats[seats.length - 1] - 1;
+    dailySheet.getRange(receiptRow, 11).setValue(data.id);
+    SpreadsheetApp.flush();
     return {
       id: spreadsheet.getId(),
       url: spreadsheet.getUrl(),
@@ -193,13 +238,8 @@ function saveLateSubmission_(data) {
 
 function getOrCreateDataSpreadsheet_(properties) {
   const existingId = properties.getProperty('DATA_SPREADSHEET_ID');
-  if (existingId) return SpreadsheetApp.openById(existingId);
-  const folderId = properties.getProperty('FOLDER_ID');
-  if (!folderId) throw new Error('尚未設定 FOLDER_ID');
-  const spreadsheet = SpreadsheetApp.create('收作業小老師收作業');
-  DriveApp.getFileById(spreadsheet.getId()).moveTo(DriveApp.getFolderById(folderId));
-  properties.setProperty('DATA_SPREADSHEET_ID', spreadsheet.getId());
-  return spreadsheet;
+  if (!existingId) throw new Error('尚未設定 DATA_SPREADSHEET_ID；為避免寫入另一份表格，已停止收件');
+  return SpreadsheetApp.openById(existingId);
 }
 
 function ensureIndexSheet_(spreadsheet) {
@@ -211,7 +251,7 @@ function ensureIndexSheet_(spreadsheet) {
   }
   const isExistingOverview = sheet.getRange('A1').getValue() === '收作業小老師收作業';
   if (!isExistingOverview) {
-    sheet.clear();
+    if (sheet.getLastRow() || sheet.getLastColumn()) throw new Error('總覽標題異常，為避免清除舊資料，已停止收件');
     sheet.getRange('A1:I1').merge().setValue('收作業小老師收作業').setFontSize(20).setFontWeight('bold').setHorizontalAlignment('center').setBackground('#F7BFD5');
     sheet.setFrozenRows(4);
   } else if (String(sheet.getRange('F4').getDisplayValue()).trim() !== '已經補交') {
@@ -253,6 +293,7 @@ function writeDailyBlock_(sheet, data, roster, completedAt) {
     ]);
   }
   const startRow = sheet.getLastRow() ? sheet.getLastRow() + 3 : 1;
+  sheet.getRange(startRow, 11).setValue(data.id);
   sheet.getRange(startRow, 1, 1, 6).merge().setValue(sheetText_(data.assignmentName)).setFontSize(18).setFontWeight('bold').setHorizontalAlignment('center').setBackground('#F7BFD5');
   sheet.getRange(startRow + 1, 1, 5, 2).setValues([
     ['作业名称', sheetText_(data.assignmentName)],
@@ -286,7 +327,7 @@ function writeDailyBlock_(sheet, data, roster, completedAt) {
 
 function appendIndexRow_(indexSheet, dailySheet, blockStartRow, data, completedAt) {
   const row = Math.max(indexSheet.getLastRow() + 1, 5);
-  indexSheet.getRange(row, 1, 1, 8).setValues([[
+  indexSheet.getRange(row, 1, 1, 10).setValues([[
     completedAt,
     sheetText_(getIndexAssignmentLabel_(data)),
     sheetText_(getCollector_(data)),
@@ -294,10 +335,59 @@ function appendIndexRow_(indexSheet, dailySheet, blockStartRow, data, completedA
     data.missing.length,
     '無',
     formatSeatSummary_(data.missing, data.exempt || [], data.type === 'segmented'),
-    dailySheet.getName()
+    dailySheet.getName(),
+    '',
+    data.id
   ]]);
   indexSheet.getRange(row, 1).setNumberFormat('yyyy/mm/dd hh:mm');
   indexSheet.getRange(row, 9).setFormula(`=HYPERLINK("#gid=${dailySheet.getSheetId()}&range=A${blockStartRow}","查看")`);
+}
+
+function getReceipt_(data) {
+  if (!/^[0-9A-Za-z_-]{8,80}$/.test(String(data.id || ''))) return { ok: false, error: '紀錄編號格式不正確' };
+  const spreadsheetId = PropertiesService.getScriptProperties().getProperty('DATA_SPREADSHEET_ID');
+  if (!spreadsheetId) return { ok: true, saved: false };
+  const spreadsheet = SpreadsheetApp.openById(spreadsheetId);
+  if (data.type === 'late') {
+    const sheet = spreadsheet.getSheetByName(String(data.originalDate || ''));
+    if (!sheet) return { ok: true, saved: false, uncertain: true, error: '原收件日尚未建立，請核對補交資料' };
+    const ids = sheet.getRange(1, 11, Math.max(sheet.getLastRow(), 1), 1).getDisplayValues();
+    if (ids.some(row => row[0] === data.id)) return { ok: true, saved: true, detailSheetName: sheet.getName() };
+    // Old late-submission records have no receipt; a replay could change a student's status twice.
+    const block = findAssignmentBlock_(sheet, String(data.assignmentName || ''), data.collectionGroup || 'all');
+    if (block && Array.isArray(data.lateSeats) && data.lateSeats.some(seat =>
+      String(sheet.getRange(block + 8 + seat - 1, 3).getDisplayValue()).includes('補交') ||
+      String(sheet.getRange(block + 8 + seat - 1, 3).getDisplayValue()).includes('补交'))) {
+      return { ok: true, saved: false, uncertain: true, error: '已有補交資料，請人工核對' };
+    }
+    return { ok: true, saved: false };
+  }
+  const indexSheet = spreadsheet.getSheetByName('總覽');
+  const receipt = indexSheet ? getReceiptFromIndex_(indexSheet, data) : { saved: false };
+  if (receipt.saved || receipt.uncertain) return { ok: true, ...receipt };
+  const sheet = spreadsheet.getSheetByName(Utilities.formatDate(new Date(data.completedAt), CONFIG.TIME_ZONE, 'yyyy-MM-dd'));
+  if (sheet && sheet.getRange(1, 11, Math.max(1, sheet.getLastRow()), 1).getDisplayValues().some(row => row[0] === data.id)) {
+    return { ok: true, saved: false, uncertain: true, error: '日期分頁已有此筆，但總覽索引缺失，請人工核對' };
+  }
+  return { ok: true, saved: false };
+}
+
+function getReceiptFromIndex_(sheet, data) {
+  if (sheet.getLastRow() < 5) return { saved: false };
+  const rows = sheet.getRange(5, 1, sheet.getLastRow() - 4, 10).getValues();
+  const exact = rows.find(row => String(row[9]) === String(data.id));
+  if (exact) return { saved: true, detailSheetName: String(exact[7]) };
+  // Older entries have no ID. A manual screenshot import can match the summary
+  // while omitting or changing individual seats, so never issue a receipt for it.
+  const completed = new Date(data.completedAt);
+  const minute = Number.isNaN(completed.getTime()) ? '' : Utilities.formatDate(completed, CONFIG.TIME_ZONE, 'yyyy/MM/dd HH:mm');
+  const expectedName = getIndexAssignmentLabel_(data);
+  const expectedCollector = getCollector_(data).replace(/^[=+\-@]/, "'$&");
+  const candidates = rows.filter(row => !row[9] && row[0] instanceof Date &&
+    Utilities.formatDate(row[0], CONFIG.TIME_ZONE, 'yyyy/MM/dd HH:mm') === minute &&
+    String(row[1]).trim() === expectedName && String(row[2]).trim() === expectedCollector);
+  if (candidates.length) return { saved: false, uncertain: true, error: '找到同時間的舊紀錄；請逐號核對手動匯入資料' };
+  return { saved: false };
 }
 
 function findAssignmentBlock_(sheet, assignmentName, collectionGroup) {
@@ -365,14 +455,15 @@ function ensureLateConditionalFormatting_(sheet, startRow) {
   }
 }
 
-function loadRoster_(properties) {
+function loadRoster_(properties, dataSpreadsheet) {
   const spreadsheetId = properties.getProperty('ROSTER_SPREADSHEET_ID');
-  const sheetName = properties.getProperty('ROSTER_SHEET_NAME') || '原班名單';
-  if (!spreadsheetId) throw new Error('尚未設定 ROSTER_SPREADSHEET_ID');
-  const source = SpreadsheetApp.openById(spreadsheetId).getSheetByName(sheetName);
+  const sheetName = properties.getProperty('ROSTER_SHEET_NAME') || (spreadsheetId ? '原班名單' : '2026-11-16');
+  const source = (spreadsheetId ? SpreadsheetApp.openById(spreadsheetId) : dataSpreadsheet).getSheetByName(sheetName);
   if (!source) throw new Error(`找不到名單工作表：${sheetName}`);
-  const lastRow = source.getLastRow();
-  const values = lastRow >= 2 ? source.getRange(2, 1, lastRow - 1, 2).getDisplayValues() : [];
+  // A dated page has a seven-row header; its first block contains seats 1–33.
+  const startRow = spreadsheetId ? 2 : 9;
+  if (source.getLastRow() < startRow + 32) throw new Error('名單資料不足 33 筆，請檢查來源分頁');
+  const values = source.getRange(startRow, 1, spreadsheetId ? source.getLastRow() - 1 : 33, 2).getDisplayValues();
   const roster = new Map();
   values.forEach(row => {
     const seat = Number(row[0]);
@@ -496,4 +587,3 @@ function getCollector_(data) {
 function jsonOutput_(value) {
   return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
 }
-

@@ -149,6 +149,12 @@
     .record strong, .record small { display: block; }
     .record small { margin-top: 5px; color: var(--muted); line-height: 1.45; }
     .record .badge { background: var(--mint); padding: 7px 10px; border-radius: 999px; font-weight: 900; white-space: nowrap; }
+    .record .badge.pending { background: var(--yellow); }
+    .record .badge.failed { background: #f4c1c6; }
+    .record .badge.manual { background: var(--blue); }
+    .history-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
+    .history-actions .btn { flex: 1 1 190px; }
+    .history-status { margin: 12px 0 0; font-weight: 800; }
     .empty { color: var(--muted); padding: 8px 0; }
     [hidden] { display: none !important; }
     .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 140%); opacity: 0; background: var(--ink); color: white; padding: 12px 18px; border-radius: 16px; font-weight: 800; transition: .25s ease; z-index: 5; box-shadow: var(--soft-shadow); }
@@ -264,6 +270,13 @@
     <section id="exportView" class="view" aria-label="匯出紀錄">
       <section class="clay-card history" aria-labelledby="historyTitle">
         <div class="panel-head"><h2 id="historyTitle">匯出紀錄</h2></div>
+        <p id="historyStatus" class="history-status" role="status">每筆紀錄須顯示「雲端已確認」才算完成同步。</p>
+        <div class="history-actions">
+          <button class="btn primary" id="reconcileButton" type="button">核對並補傳本機紀錄</button>
+          <button class="btn" id="backupButton" type="button">下載本機備份</button>
+          <button class="btn" id="importButton" type="button">匯入其他裝置備份</button>
+          <input id="importFile" type="file" accept="application/json,.json" hidden>
+        </div>
         <div id="historyList" class="history-list"></div>
       </section>
     </section>
@@ -276,7 +289,7 @@
       const ACTIVE_TOTAL = 32;
       const SUSPENDED = 26;
       const STORAGE_KEY = 'homework-helper-records-v1';
-      const GAS_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxAd-gjOzi7UaWyixV5TSxGUUSDJxhyKjZqL35B0brI0sVs_0FOOFFQumw-83UFTlFm/exec';
+      const GAS_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycby0HHu3SCBYmO_GS473BuxiYXf_2WodbIjzSFXU0whuddo-lB-x4cUcy3f67nRBMBFL/exec';
       const COLLECTION_GROUPS = [
         { id: 'g1', label: '1～10號', start: 1, end: 10 },
         { id: 'g2', label: '11～20號', start: 11, end: 20 },
@@ -292,6 +305,7 @@
       let startedAt = new Date();
       let recognition = null;
       let listening = false;
+      let currentRecordId = null;
       const $ = (id) => document.getElementById(id);
       const zhDigits = { '零':0, '〇':0, '一':1, '二':2, '兩':2, '两':2, '三':3, '四':4, '五':5, '六':6, '七':7, '八':8, '九':9 };
 
@@ -338,7 +352,7 @@
         if (mode !== 'segmented' || nextIndex === collectionGroupIndex) return;
         if ((submitted.size || exempt.size || finished) && !window.confirm('切換分段會清除目前尚未送出的座號與作業名稱，確定繼續嗎？')) return;
         collectionGroupIndex = nextIndex;
-        submitted.clear(); exempt.clear(); actionHistory.length = 0; finished = false; startedAt = new Date();
+        submitted.clear(); exempt.clear(); actionHistory.length = 0; finished = false; startedAt = new Date(); currentRecordId = null;
         $('assignmentName').value = '';
         const group = getCurrentGroup();
         $('seatHint').textContent = `第 ${collectionGroupIndex + 1} 輪 · 本輪收 ${group.label}`;
@@ -530,7 +544,7 @@
         if (mode === nextMode) return;
         if ((submitted.size || exempt.size || finished) && !window.confirm('切換模式會清除目前尚未送出的座號，確定繼續嗎？')) return;
         mode = nextMode;
-        submitted.clear(); exempt.clear(); actionHistory.length = 0; finished = false; markingExempt = false; startedAt = new Date();
+        submitted.clear(); exempt.clear(); actionHistory.length = 0; finished = false; markingExempt = false; startedAt = new Date(); currentRecordId = null;
         const isLate = mode === 'late';
         const isSegmented = mode === 'segmented';
         if (isSegmented) {
@@ -596,7 +610,7 @@
 
       function resetRegistration() {
         if ((submitted.size || exempt.size || finished) && !window.confirm('確定清除這次尚未保存的登記嗎？')) return;
-        submitted.clear(); exempt.clear(); finished = false; markingExempt = false; startedAt = new Date();
+        submitted.clear(); exempt.clear(); finished = false; markingExempt = false; startedAt = new Date(); currentRecordId = null;
         actionHistory.length = 0;
         $('transcript').textContent = '等待語音內容…';
         renderSeats(); showView('entry'); showToast('已開始新的登記');
@@ -605,7 +619,7 @@
       function advanceSegmentedRound() {
         collectionGroupIndex = (collectionGroupIndex + 1) % COLLECTION_GROUPS.length;
         const nextGroup = getCurrentGroup();
-        submitted.clear(); exempt.clear(); actionHistory.length = 0; finished = false; markingExempt = false; startedAt = new Date();
+        submitted.clear(); exempt.clear(); actionHistory.length = 0; finished = false; markingExempt = false; startedAt = new Date(); currentRecordId = null;
         $('assignmentName').value = '';
         $('seatHint').textContent = `第 ${collectionGroupIndex + 1} 輪 · 本輪收 ${nextGroup.label}`;
         $('transcript').textContent = `下一輪只收 ${nextGroup.label}；請先說新的作業名稱，再念座號。`;
@@ -616,11 +630,30 @@
       }
 
       function loadRecords() {
-        try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { return []; }
+        try { const records = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); return Array.isArray(records) ? records : []; } catch { return []; }
+      }
+
+      function persistRecords(records) {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(records)); return true; }
+        catch { showToast('本機儲存空間不足，請先下載備份；資料未送出'); return false; }
+      }
+
+      function updateRecord(id, state, error = '') {
+        const records = loadRecords();
+        const record = records.find(item => item.id === id);
+        if (!record) return;
+        record.syncState = state;
+        record.syncError = error;
+        if (persistRecords(records)) renderHistory();
       }
 
       async function saveRegistration() {
         if (!validateHeaderFields()) { showView('entry'); return; }
+        if (currentRecordId) {
+          showView('export');
+          showToast('本次已有本機紀錄；請先核對並補傳，開始新一筆請按「清除本次登記」');
+          return;
+        }
         const name = $('assignmentName').value.trim();
         const collector = $('collectorSeat').value.trim();
         const record = mode === 'late' ? {
@@ -637,32 +670,43 @@
           exempt: mode === 'initial' ? [...exempt].sort((a,b)=>a-b) : [],
           collectionGroup: mode === 'segmented' ? getCurrentGroup().id : 'all'
         };
-        const records = loadRecords(); records.unshift(record);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(records.slice(0, 50)));
+        const records = loadRecords(); records.unshift({ ...record, syncState: 'pending' });
+        if (!persistRecords(records)) return;
+        currentRecordId = record.id;
         renderHistory(); showView('export');
         $('saveButton').disabled = true;
         const synced = await syncToGoogleSheets(record);
-        $('saveButton').disabled = false;
+        // The record is already stored locally. A second click must not create a new ID.
+        $('saveButton').disabled = true;
+        updateRecord(record.id, synced.ok ? 'confirmed' : 'failed', synced.error || '');
         if (synced.ok && mode === 'segmented') advanceSegmentedRound();
-        else showToast(synced.ok ? (synced.message || '已同步到 Google Sheets') : (synced.error || '雲端同步失敗，本機資料已保留'));
+        else showToast(synced.ok ? '雲端已確認' : (synced.error || '雲端未確認，請核對並補傳'));
       }
 
       async function syncToGoogleSheets(record) {
         if (['127.0.0.1', 'localhost'].includes(window.location.hostname)) {
-          return { ok:true, message:'本機預覽完成，未寫入 Google Sheets' };
+          return { ok:false, error:'本機預覽不會寫入雲端' };
         }
         if (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(GAS_WEB_APP_URL)) return { ok:false, error:'同步網址不正確' };
+        // Check the durable receipt before every send; an opaque POST can have succeeded despite a timeout.
+        const before = await readSyncReceipt(record);
+        if (!before || !before.ok) return { ok:false, error:before?.error || '無法核對後台版本，未自動補傳' };
+        if (before.saved) return { ok:true, message:'雲端已確認' };
+        if (before.uncertain) return { ok:false, error:before.error || '發現相似紀錄，請人工核對後台' };
         const body = new URLSearchParams({ payload: JSON.stringify(record) });
         try {
           await fetch(GAS_WEB_APP_URL, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' }, body });
           for (let attempt = 0; attempt < 6; attempt += 1) {
-            await new Promise(resolve => window.setTimeout(resolve, 700));
+            await new Promise(resolve => window.setTimeout(resolve, 1000));
             const status = await readSyncStatus(record.id);
-            if (status && !status.pending) return status;
+            const receipt = await readSyncReceipt(record);
+            if (receipt?.saved) return { ok:true, message:'雲端已確認' };
+            if (status && !status.pending && !status.ok) return status;
+            if (receipt?.uncertain) return { ok:false, error:receipt.error || '紀錄狀態不明，請人工核對' };
           }
-          return { ok:false, error:'後台處理逾時，請稍後檢查匯出紀錄' };
+          return { ok:false, error:'尚無雲端收件確認；本機保留，稍後再核對' };
         } catch {
-          return { ok:false, error:'雲端同步失敗，本機資料已保留' };
+          return { ok:false, error:'網路傳送失敗；本機保留，稍後再核對' };
         }
       }
 
@@ -684,6 +728,52 @@
 
       function readSyncStatus(id) {
         return requestJsonp({ action: 'status', id });
+      }
+
+      function readSyncReceipt(record) {
+        return requestJsonp({ action: 'receipt', record: JSON.stringify(record) });
+      }
+
+      function downloadBackup() {
+        const blob = new Blob([JSON.stringify({ format:'homework-helper-backup-v1', records:loadRecords() }, null, 2)], { type:'application/json' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a'); link.href = url; link.download = `收作業紀錄備份-${new Date().toISOString().slice(0,10)}.json`;
+        document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+      }
+
+      async function importBackup(file) {
+        if (!file) return;
+        try {
+          if (file.size > 2_000_000) throw new Error('檔案過大');
+          const backup = JSON.parse(await file.text());
+          if (backup.format !== 'homework-helper-backup-v1' || !Array.isArray(backup.records)) throw new Error('備份格式不正確');
+          if (backup.records.some(r => !r || !/^[0-9A-Za-z_-]{8,80}$/.test(String(r.id || '')) ||
+              typeof r.assignmentName !== 'string' || !r.assignmentName.trim() ||
+              (r.type === 'late' ? !Array.isArray(r.lateSeats) : !Array.isArray(r.submitted) || !Array.isArray(r.missing)) ||
+              typeof r.completedAt !== 'string' || Number.isNaN(Date.parse(r.completedAt)))) throw new Error('備份內含無效紀錄');
+          const existing = loadRecords();
+          const ids = new Set(existing.map(r => r.id));
+          const added = backup.records.filter(r => !ids.has(r.id)).map(r => ({ ...r, syncState:'pending' }));
+          if (persistRecords(existing.concat(added).sort((a,b) => Date.parse(b.completedAt) - Date.parse(a.completedAt)))) {
+            renderHistory(); $('historyStatus').textContent = `匯入 ${added.length} 筆；請按「核對並補傳本機紀錄」。`;
+          }
+        } catch (error) { showToast(`匯入失敗：${error.message}`); }
+        $('importFile').value = '';
+      }
+
+      async function reconcileRecords() {
+        const button = $('reconcileButton'); button.disabled = true;
+        let confirmed = 0, failed = 0;
+        // Re-read on each pass so that a page refresh never discards the queue.
+        const pending = loadRecords().filter(r => r.syncState !== 'confirmed' && r.syncState !== 'manual');
+        for (let i = 0; i < pending.length; i += 1) {
+          $('historyStatus').textContent = `正在核對第 ${i + 1}／${pending.length} 筆；請勿關閉網頁。`;
+          const result = await syncToGoogleSheets(pending[i]);
+          updateRecord(pending[i].id, result.ok ? 'confirmed' : 'failed', result.error || '');
+          result.ok ? confirmed++ : failed++;
+        }
+        $('historyStatus').textContent = `核對完成：雲端已確認 ${confirmed} 筆、仍待處理 ${failed} 筆。`;
+        button.disabled = false;
       }
 
       function getLocalRecentAssignments() {
@@ -758,7 +848,7 @@
         const records = loadRecords();
         list.textContent = '';
         if (!records.length) { const p = document.createElement('p'); p.className = 'empty'; p.textContent = '目前還沒有保存的登記。'; list.appendChild(p); return; }
-        records.slice(0, 6).forEach(r => {
+        records.forEach(r => {
           const row = document.createElement('article'); row.className = 'record';
           const info = document.createElement('div');
           const title = document.createElement('strong'); title.textContent = r.assignmentName;
@@ -771,7 +861,17 @@
           meta.textContent = r.type === 'late'
             ? `${when} · 原收件日 ${r.originalDate}${scopeText} · 收作業人：${collector} · 補交：${r.lateSeats.join('、')} 號`
             : `${when}${scopeText} · 收作業人：${collector} · 缺交：${r.missing.length ? r.missing.join('、') + ' 號' : '無'}${exemptText}`;
-          const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = r.type === 'late' ? `第${r.lateDays}日補交` : r.type === 'segmented' ? recordGroup.label : `已交 ${r.submitted.length}`;
+          const badge = document.createElement('span'); badge.className = `badge ${r.syncState === 'confirmed' ? '' : r.syncState === 'manual' ? 'manual' : r.syncState === 'failed' ? 'failed' : 'pending'}`;
+          badge.textContent = r.syncState === 'confirmed' ? '雲端已確認' : r.syncState === 'manual' ? '人工核對' : r.syncState === 'failed' ? '同步待處理' : '尚未核對';
+          if (r.syncError) { const detail = document.createElement('small'); detail.textContent = r.syncError; info.appendChild(detail); }
+          if (r.syncState === 'failed' && r.syncError && /同時間的舊紀錄|已有補交資料/.test(r.syncError)) {
+            const manualButton = document.createElement('button'); manualButton.type = 'button'; manualButton.className = 'btn';
+            manualButton.textContent = '已逐號人工核對';
+            manualButton.addEventListener('click', () => {
+              if (window.confirm('請確認已開啟雲端表格，逐號核對這筆作業的繳交與免交狀態。此動作只標記本機，不會改寫雲端。')) updateRecord(r.id, 'manual');
+            });
+            info.appendChild(manualButton);
+          }
           info.append(title, meta); row.append(info, badge); list.appendChild(row);
         });
       }
@@ -850,6 +950,10 @@
       $('backButton').addEventListener('click', () => showView('entry'));
       $('resetButton').addEventListener('click', resetRegistration);
       $('saveButton').addEventListener('click', saveRegistration);
+      $('reconcileButton').addEventListener('click', reconcileRecords);
+      $('backupButton').addEventListener('click', downloadBackup);
+      $('importButton').addEventListener('click', () => $('importFile').click());
+      $('importFile').addEventListener('change', event => importBackup(event.target.files[0]));
       document.querySelectorAll('[data-stage]').forEach(button => button.addEventListener('click', () => {
         if (!button.disabled) showView(button.dataset.stage);
       }));
@@ -859,4 +963,3 @@
   </script>
 </body>
 </html>
-
