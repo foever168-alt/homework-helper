@@ -396,13 +396,17 @@ function getReceiptFromIndex_(sheet, data) {
 function findAssignmentBlock_(sheet, assignmentName, collectionGroup) {
   const values = sheet.getRange(1, 1, Math.max(sheet.getLastRow(), 1), 2).getDisplayValues();
   const expectedScope = getCollectionGroupLabel_(collectionGroup || 'all');
+  let matchedRow = 0;
   for (let i = 0; i < values.length - 1; i += 1) {
     if (String(values[i][0]).trim() === assignmentName && String(values[i + 1][0]).trim() === '作业名称' && String(values[i + 1][1]).trim() === assignmentName) {
       const scopeLabel = String(values[i + 6] && values[i + 6][1] || '').trim() || '全班';
-      if (scopeLabel === expectedScope) return i + 1;
+      if (scopeLabel === expectedScope) {
+        if (matchedRow) throw new Error('同一天、同一範圍有多筆同名作業，請老師人工核對；未自動補登');
+        matchedRow = i + 1;
+      }
     }
   }
-  return 0;
+  return matchedRow;
 }
 
 function refreshAssignmentSummary_(sheet, startRow) {
