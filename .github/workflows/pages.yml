@@ -22,6 +22,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify deployed Apps Script protocol before publishing the webpage
+        run: |
+          python3 - <<'PY' > "$RUNNER_TEMP/gas-url.txt"
+          import pathlib, re
+          html = pathlib.Path('dist/index.html').read_text()
+          match = re.search(r"const GAS_WEB_APP_URL = '(https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec)'", html)
+          if not match:
+              raise SystemExit('GAS_WEB_APP_URL was not found')
+          print(match.group(1))
+          PY
+          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 30 \
+            --get --data-urlencode 'action=health' "$(cat "$RUNNER_TEMP/gas-url.txt")" \
+            --output "$RUNNER_TEMP/gas-health.json"
+          python3 - <<'PY'
+          import json, os, pathlib
+          data = json.loads((pathlib.Path(os.environ['RUNNER_TEMP']) / 'gas-health.json').read_text())
+          if data.get('ok') is not True or data.get('protocolVersion') != 2 or data.get('spreadsheetConfigured') is not True:
+              raise SystemExit('Apps Script deployment or spreadsheet setting is outdated; update GAS before publishing the webpage')
+          PY
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
