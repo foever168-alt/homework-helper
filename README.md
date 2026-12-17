@@ -21,7 +21,7 @@
 3. 如果使用試算表附屬專案，在 Apps Script 編輯器手動執行一次 `initializeForThisSheet()` 並完成 Google 授權。它會把這份正式表格的 ID 設為 `DATA_SPREADSHEET_ID`；Web App 執行時才知道該寫入哪份表。若使用原有獨立專案，則在**專案設定 → 指令碼屬性**確認 `DATA_SPREADSHEET_ID` 指向同一份正式表格。沒有設定時程式會停止寫入，不會另建同名表格。
 4. 若原本有專用名單，在指令碼屬性設定 `ROSTER_SPREADSHEET_ID` 與 `ROSTER_SHEET_NAME`。若沒有，程式會使用正式試算表 `2026-11-16` 分頁第一區塊的 A9:B41 座號姓名作為名單。部署前請確認這 33 個座號與姓名仍適用；若不適用，先提供正確名單表，不能憑舊資料寫錯學生姓名。
 5. 若使用既有部署，更新其版本；若使用新附屬專案，另行部署 Web App。執行身分與存取權限必須先確認學校規範與既有網站使用方式；若要允許不登入的學生裝置直接送件，需開放公開存取，因此正式啟用前須確認權限風險。
-6. 確認新 `/exec?action=health` 回覆 `protocolVersion: 2`、`spreadsheetConfigured: true`，才將新網址寫入 `dist/index.html` 的 `GAS_WEB_APP_URL` 並發布 GitHub Pages。先用獨立測試表與非真實學生資料驗證一般、分段及補交模式，再切回正式資料表。
+6. 確認 `/exec?action=health` 回覆 `protocolVersion: 3`、`spreadsheetConfigured: true`，才發布 GitHub Pages。網站會顯示當日及前四日雲端作業的「日期｜作業名稱｜收件範圍」下拉選單；當日及其後第 1～3 日可補交，第 4 日僅供辨認。先用獨立測試表與非真實學生資料驗證，再切回正式資料表。
 
 ### 同步修復部署順序
 
