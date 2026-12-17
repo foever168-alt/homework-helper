@@ -632,7 +632,7 @@
         stopListening();
         renderSeats();
         $('resultMeta').textContent = mode === 'late'
-          ? `${$('originalDate').value} · ${$('assignmentName').value.trim()} · ${getScopeLabel()} · 第 ${getLateDays()} 日補交 · 收作業人：${$('collectorSeat').value.trim()}`
+          ? `${$('originalDate').value} · ${$('assignmentName').value.trim()} · ${getScopeLabel()} · ${getLateDays() === 0 ? '當日補交' : `第 ${getLateDays()} 日補交`} · 收作業人：${$('collectorSeat').value.trim()}`
           : `${$('assignmentName').value.trim()} · ${mode === 'segmented' ? `收件範圍：${getScopeLabel()} · ` : ''}收作業人：${$('collectorSeat').value.trim()}`;
         showView('result');
         showToast(mode === 'late' ? '請確認補交座號' : '登記完成，請確認缺交座號');
