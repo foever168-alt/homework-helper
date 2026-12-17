@@ -1,8 +1,9 @@
 const CONFIG = {
-  PROTOCOL_VERSION: 2,
+  PROTOCOL_VERSION: 3,
   SUSPENDED_SEAT: 26,
   TIME_ZONE: 'Asia/Taipei',
   MAX_LATE_DAYS: 3,
+  RECENT_WINDOW_DAYS: 5,
   ACTIVE_TOTAL: 32,
   COLLECTION_GROUPS: {
     g1: { label: '1～10號', start: 1, end: 10 },
@@ -75,8 +76,9 @@ function getRecentAssignments_() {
     if (Number.isNaN(completedAt.getTime())) continue;
     const originalDate = Utilities.formatDate(completedAt, CONFIG.TIME_ZONE, 'yyyy-MM-dd');
     let lateDays;
-    try { lateDays = getLateDays_(originalDate, now); } catch (error) { continue; }
-    if (lateDays < 1 || lateDays > CONFIG.MAX_LATE_DAYS) continue;
+    try { lateDays = getElapsedDays_(originalDate, now); } catch (error) { continue; }
+    // Today and the previous four calendar days appear in the dropdown.
+    if (lateDays < 0 || lateDays >= CONFIG.RECENT_WINDOW_DAYS) continue;
     const parsed = parseIndexAssignmentLabel_(String(displayValues[i][1] || '').trim());
     if (!parsed.assignmentName) continue;
     const key = `${originalDate}|${parsed.assignmentName}|${parsed.collectionGroup}`;
@@ -198,7 +200,7 @@ function saveLateSubmission_(data) {
       const currentStatus = String(dailySheet.getRange(seatRow, 3).getDisplayValue()).trim();
       if (currentStatus !== '缺交') throw new Error(`${seat} 号目前不是缺交状态，无法重复补登`);
       dailySheet.getRange(seatRow, 3, 1, 3).setValues([[
-        `第${lateDays}日补交`,
+        lateDayLabel_(lateDays) + '補交',
         receivedAt,
         sheetText_(getCollector_(data))
       ]]);
@@ -210,7 +212,7 @@ function saveLateSubmission_(data) {
       if (logOffset < 0) logOffset = 32;
       dailySheet.getRange(logStart + logOffset, 7, 1, 4).setValues([[
         seat,
-        `第${lateDays}日`,
+        lateDayLabel_(lateDays),
         receivedAt,
         sheetText_(getCollector_(data))
       ]]);
@@ -229,7 +231,7 @@ function saveLateSubmission_(data) {
       id: spreadsheet.getId(),
       url: spreadsheet.getUrl(),
       detailSheetName: dailySheet.getName(),
-      message: `${seats.join('、')}号已登记为第${lateDays}日补交`
+      message: `${seats.join('、')}號已登記為${lateDayLabel_(lateDays)}補交`
     };
   } finally {
     lock.releaseLock();
@@ -319,7 +321,8 @@ function writeDailyBlock_(sheet, data, roster, completedAt) {
     SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('本輪不收').setBackground('#E8E5EE').setRanges([statusRange]).build(),
     SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('本次不用收').setBackground('#B8DCEF').setRanges([statusRange]).build(),
     SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('休学').setBackground('#DDD9DF').setRanges([statusRange]).build(),
-    SpreadsheetApp.newConditionalFormatRule().whenTextContains('补交').setBackground('#F8DF93').setRanges([statusRange]).build()
+    SpreadsheetApp.newConditionalFormatRule().whenTextContains('补交').setBackground('#F8DF93').setRanges([statusRange]).build(),
+    SpreadsheetApp.newConditionalFormatRule().whenTextContains('補交').setBackground('#F8DF93').setRanges([statusRange]).build()
   ]));
   sheet.getRange(startRow, 1, 41, 10).setVerticalAlignment('middle');
   return startRow;
@@ -444,15 +447,16 @@ function refreshIndexRow_(indexSheet, dailySheet, startRow, assignmentName, summ
 
 function ensureLateConditionalFormatting_(sheet, startRow) {
   const range = sheet.getRange(startRow + 8, 3, 33, 1);
-  const hasLateRule = sheet.getConditionalFormatRules().some(rule => {
+  const rules = sheet.getConditionalFormatRules();
+  const missingRules = ['补交', '補交'].filter(text => !rules.some(rule => {
     const condition = rule.getBooleanCondition();
-    return condition && condition.getCriteriaType() === SpreadsheetApp.BooleanCriteria.TEXT_CONTAINS && String(condition.getCriteriaValues()[0]) === '补交';
-  });
-  if (!hasLateRule) {
-    sheet.setConditionalFormatRules(sheet.getConditionalFormatRules().concat([
-      SpreadsheetApp.newConditionalFormatRule().whenTextContains('补交').setBackground('#F8DF93').setRanges([range]).build()
-    ]));
-  }
+    return condition && condition.getCriteriaType() === SpreadsheetApp.BooleanCriteria.TEXT_CONTAINS &&
+      String(condition.getCriteriaValues()[0]) === text &&
+      rule.getRanges().some(existing => existing.getA1Notation() === range.getA1Notation());
+  }));
+  if (missingRules.length) sheet.setConditionalFormatRules(rules.concat(missingRules.map(text =>
+    SpreadsheetApp.newConditionalFormatRule().whenTextContains(text).setBackground('#F8DF93').setRanges([range]).build()
+  )));
 }
 
 function loadRoster_(properties, dataSpreadsheet) {
@@ -565,14 +569,22 @@ function getIndexAssignmentLabel_(data) {
   return scopeLabel === '全班' ? String(data.assignmentName || '').trim() : `${String(data.assignmentName || '').trim()}｜${scopeLabel}`;
 }
 
-function getLateDays_(originalDate, receivedAt) {
+function getElapsedDays_(originalDate, receivedAt) {
   const original = new Date(`${originalDate}T00:00:00+08:00`);
   if (Number.isNaN(original.getTime())) throw new Error('原收件日期不正确');
   const todayText = Utilities.formatDate(receivedAt, CONFIG.TIME_ZONE, 'yyyy-MM-dd');
   const today = new Date(`${todayText}T00:00:00+08:00`);
-  const days = Math.round((today.getTime() - original.getTime()) / 86400000);
-  if (days < 1 || days > CONFIG.MAX_LATE_DAYS) throw new Error('补交只接受原收件日后的第 1 至第 3 日');
+  return Math.round((today.getTime() - original.getTime()) / 86400000);
+}
+
+function getLateDays_(originalDate, receivedAt) {
+  const days = getElapsedDays_(originalDate, receivedAt);
+  if (days < 0 || days > CONFIG.MAX_LATE_DAYS) throw new Error('補交只接受原收件當日及其後第 1 至第 3 日');
   return days;
+}
+
+function lateDayLabel_(days) {
+  return days === 0 ? '當日' : `第${days}日`;
 }
 
 function sheetText_(value) {
