@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <base target="_top">
+  <title>作業檢核｜作業收件小幫手</title>
+  <style>
+    * { box-sizing:border-box }
+    :root { color-scheme:light; --ink:#403c55; --muted:#615b73; --green:#bfe5d1; --red:#f4c1c6; --purple:#c9bce8; --neutral:#f0edf2; --line:#dfd6e4 }
+    body { margin:0; font:24px/1.45 "Noto Sans TC", system-ui, sans-serif; color:var(--ink); background:linear-gradient(135deg,#fff8ee,#f8f0ff 58%,#eefaff); min-height:100vh }
+    main { width:min(1120px,calc(100% - 24px)); margin:0 auto; padding:24px 0 40px }
+    header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:20px }
+    h1 { margin:0; font-size:clamp(32px,5vw,48px); line-height:1.2 }
+    h2 { margin:0 0 12px; font-size:28px }
+    p { margin:8px 0 }
+    a { color:#514284; font-weight:800; text-underline-offset:4px }
+    section { background:#fffdf9; border:2px solid white; border-radius:24px; padding:22px; margin-bottom:18px; box-shadow:0 8px 0 #e4dce6,0 15px 30px #493d5a16 }
+    label { display:block; font-weight:800 }
+    select,textarea,button { font:inherit; color:inherit }
+    select,textarea { width:100%; min-width:0; border:2px solid var(--line); background:white; border-radius:12px; padding:10px }
+    select { margin:8px 0; min-height:54px; font-weight:700 }
+    textarea { display:block; resize:vertical; min-height:88px }
+    button { border:0; border-radius:14px; background:var(--purple); padding:10px 14px; font-weight:800; cursor:pointer; min-height:52px; box-shadow:0 4px 0 #ada1c6 }
+    button:disabled { opacity:.55; cursor:not-allowed; box-shadow:none }
+    button:focus-visible,a:focus-visible,select:focus-visible,textarea:focus-visible { outline:3px solid #4686b0; outline-offset:3px }
+    .toolbar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:12px 0 }
+    .toolbar button { flex:1 1 180px }
+    .pass { background:var(--green); color:#246343; box-shadow:0 4px 0 #8ab99c }
+    .fail { background:var(--red); color:#8e3442; box-shadow:0 4px 0 #ce939b }
+    .mode[aria-pressed="true"] { outline:3px solid currentColor; outline-offset:2px }
+    .stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:14px 0 20px }
+    .stat { border-radius:16px; text-align:center; font-weight:800; padding:8px 2px; background:var(--neutral) }
+    .stat.pass, .stat.fail { box-shadow:none }
+    .stat strong { display:block; font-size:36px }
+    .seats { display:grid; grid-template-columns:repeat(auto-fit,minmax(66px,1fr)); gap:10px; margin:18px 0 }
+    .seat { display:flex; flex-direction:column; justify-content:center; align-items:center; gap:0; min-height:74px; aspect-ratio:1; background:var(--neutral); box-shadow:0 4px 0 #d4cbd8; padding:4px; line-height:1.1 }
+    .seat.pass { background:var(--green); color:#246343; box-shadow:0 4px 0 #8ab99c }
+    .seat.fail { background:var(--red); color:#8e3442; box-shadow:0 4px 0 #ce939b }
+    .seat:disabled { background:#e0dce3; color:#625c6a }
+    .seat small { font-size:24px; font-weight:800 }
+    .summaries { overflow-wrap:anywhere; }
+    .pass-text { color:#246343 }
+    .fail-text { color:#8e3442 }
+    .notice { color:var(--muted); }
+    .error { color:#962b3d; font-weight:800 }
+    .notes { display:grid; gap:12px; margin-top:14px }
+    .save-row { display:flex; justify-content:flex-end; gap:12px; flex-wrap:wrap; margin-top:20px }
+    #save { flex:1 1 220px; background:#c9bce8 }
+    [hidden] { display:none !important }
+    @media(max-width:520px) {
+      section { padding:14px; border-radius:20px }
+      .seats { grid-template-columns:repeat(auto-fit,minmax(54px,1fr)); gap:8px }
+      .seat { min-height:62px }
+      .stats { gap:5px }
+      .stat strong { font-size:32px }
+      .toolbar button { flex-basis:100% }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>作業檢核</h1>
+      <a href="https://foever168-alt.github.io/homework-helper/">返回作業收件</a>
+    </header>
+    <section aria-label="選擇作業">
+      <label for="assignment">近兩週作業（含今日）</label>
+      <select id="assignment" disabled><option value="">正在讀取作業清單…</option></select>
+      <div class="toolbar"><button id="refresh" type="button">重新整理</button></div>
+      <p id="message" role="status" aria-live="polite" class="notice">正在載入…</p>
+    </section>
+    <section id="panel" aria-label="檢核座號" hidden>
+      <div class="stats" aria-label="檢核人數">
+        <div class="stat pass">通過<strong id="passCount">0</strong></div>
+        <div class="stat fail">不通過<strong id="failCount">0</strong></div>
+        <div class="stat">待檢核<strong id="pendingCount">0</strong></div>
+      </div>
+      <div class="toolbar" aria-label="標記模式">
+        <button class="mode pass" id="passMode" aria-pressed="true" type="button">✓ 標記通過</button>
+        <button class="mode fail" id="failMode" aria-pressed="false" type="button">× 標記不通過</button>
+        <button id="batch" type="button">待檢核全數通過</button>
+      </div>
+      <p class="notice">再點一次可取消。灰色座號尚未取得檢核資格。</p>
+      <div id="seats" class="seats" aria-label="座號檢核狀態"></div>
+      <div class="summaries" aria-live="polite">
+        <p class="pass-text"><strong>通過：</strong><span id="passList">無</span></p>
+        <p class="fail-text"><strong>不通過：</strong><span id="failList">無</span></p>
+        <p><strong>待檢核：</strong><span id="pendingList">無</span></p>
+      </div>
+      <div id="notesPanel" hidden>
+        <h2>不通過備註（選填）</h2>
+        <div class="notes" id="notes"></div>
+      </div>
+      <div class="save-row"><button id="save" type="button" disabled>儲存檢核紀錄</button></div>
+      <p id="saveMessage" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+  <script>
+    const $ = id => document.getElementById(id);
+    let detail = null, marks = new Map(), mode = 'pass', dirty = false, busy = false;
+    function rpc(method, ...args) {
+      return new Promise((resolve,reject) => google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[method](...args));
+    }
+    function say(node,text,error=false) {
+      node.textContent=text; node.classList.toggle('error',error);
+    }
+    function setBusy(value) {
+      busy=value;
+      $('refresh').disabled=value;
+      $('assignment').disabled=value || $('assignment').options.length<=1;
+      $('passMode').disabled=value; $('failMode').disabled=value;
+      renderControls();
+    }
+    function renderControls() {
+      $('save').disabled=busy || !detail || !dirty;
+      $('batch').disabled=busy || !detail || !detail.eligible.some(seat=>!marks.has(seat));
+      $('seats').querySelectorAll('button').forEach(button=>button.disabled=busy || !detail || !detail.eligible.includes(Number(button.dataset.seat)));
+      $('notes').querySelectorAll('textarea').forEach(input=>input.disabled=busy);
+    }
+    function setMode(value) {
+      mode=value;
+      $('passMode').setAttribute('aria-pressed',String(value==='pass'));
+      $('failMode').setAttribute('aria-pressed',String(value==='fail'));
+    }
+    function canDiscard() {
+      return !dirty || confirm('尚未儲存的檢核修改將遺失，確定繼續嗎？');
+    }
+    function applyDetail(value) {
+      detail=value;
+      marks=new Map(value.marks.map(mark=>[mark.seat,{...mark}]));
+      dirty=false;
+      $('notes').replaceChildren();
+      $('panel').hidden=false;
+      say($('saveMessage'),'');
+      render();
+    }
+    function resetPanel() {
+      detail=null; marks.clear(); dirty=false; $('panel').hidden=true;
+      $('seats').replaceChildren(); $('notes').replaceChildren(); $('saveMessage').textContent='';
+    }
+    function listText(seats) { return seats.length?seats.join('、'):'無'; }
+    function render() {
+      const eligible=new Set(detail.eligible);
+      const pass=detail.eligible.filter(seat=>marks.get(seat)?.status==='pass');
+      const fail=detail.eligible.filter(seat=>marks.get(seat)?.status==='fail');
+      const pending=detail.eligible.filter(seat=>!marks.has(seat));
+      ['pass','fail','pending'].forEach((name,index)=>{
+        const list=[pass,fail,pending][index]; $(name+'Count').textContent=list.length; $(name+'List').textContent=listText(list);
+      });
+      $('seats').replaceChildren();
+      for (let seat=1;seat<=33;seat++) {
+        const status=marks.get(seat)?.status || '';
+        const button=document.createElement('button');
+        button.type='button'; button.className='seat'+(status?' '+status:''); button.dataset.seat=seat;
+        const label=seat===26?'休學':!eligible.has(seat)?'不可檢核':status==='pass'?'通過':status==='fail'?'不通過':'待檢核';
+        button.setAttribute('aria-label',seat+'號，'+label);
+        button.append(document.createTextNode(String(seat)));
+        if (status || seat===26) {
+          const symbol=document.createElement('small'); symbol.textContent=seat===26?'休':status==='pass'?'✓':'×'; button.append(symbol);
+        }
+        button.addEventListener('click',()=>markSeat(seat));
+        $('seats').append(button);
+      }
+      const existing=new Map([...$('notes').querySelectorAll('label')].map(label=>[Number(label.dataset.seat),label]));
+      existing.forEach((label, seat)=>{if (!fail.includes(seat)) label.remove();});
+      fail.forEach(seat=>{
+        let label=existing.get(seat);
+        if (!label) {
+          label=document.createElement('label'); label.dataset.seat=seat; label.textContent=seat+'號備註';
+          const input=document.createElement('textarea'); input.maxLength=300; input.placeholder='選填，最多300字';
+          input.value=marks.get(seat).note||'';
+          input.addEventListener('input',()=>{marks.get(seat).note=input.value; change();});
+          label.append(input);
+        }
+        $('notes').append(label);
+      });
+      $('notesPanel').hidden=!fail.length;
+      renderControls();
+    }
+    function change() {
+      dirty=true; say($('saveMessage'),'尚未儲存'); renderControls();
+    }
+    function markSeat(seat) {
+      if (busy || !detail?.eligible.includes(seat)) return;
+      const previous=marks.get(seat);
+      if (previous?.note && !confirm('此座號已有備註，變更標記將清除備註。確定繼續嗎？')) return;
+      if (previous?.status===mode) marks.delete(seat);
+      else marks.set(seat,{seat,status:mode,note:''});
+      change(); render();
+      $('seats').querySelector('[data-seat="'+seat+'"]')?.focus();
+    }
+    async function loadList() {
+      if (busy || !canDiscard()) return;
+      setBusy(true); resetPanel(); $('assignment').replaceChildren(new Option('正在讀取作業清單…',''));
+      say($('message'),'正在載入近兩週作業…');
+      try {
+        const result=await rpc('listReviewAssignments');
+        $('assignment').replaceChildren(new Option('請選擇日期、作業名稱與收件範圍',''));
+        const options=result.assignments.map(item=>{
+          const date=new Date(item.completedAt);
+          const time=Number.isNaN(date.getTime())?'':new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(date);
+          return {key:item.key,label:[item.originalDate,item.assignmentName,item.scopeLabel,time].filter(Boolean).join('｜')};
+        });
+        const seen=new Map();
+        options.forEach(item=>{
+          const index=(seen.get(item.label)||0)+1; seen.set(item.label,index);
+          const suffix=options.filter(other=>other.label===item.label).length>1?'（同時段第 '+index+' 筆）':'';
+          $('assignment').add(new Option(item.label+suffix,item.key));
+        });
+        say($('message'),(result.assignments.length?'請選擇作業開始檢核。':'近兩週沒有可供檢核的作業。')+(result.warnings?' 有 '+result.warnings+' 筆索引無法安全定位，已略過。':''));
+      } catch (error) {
+        $('assignment').replaceChildren(new Option('載入失敗',''));
+        say($('message'),'無法取得作業清單：'+(error?.message||'請重新整理'),true);
+      } finally { setBusy(false); }
+    }
+    async function loadDetail() {
+      const key=$('assignment').value;
+      if (busy || !canDiscard()) { $('assignment').value=detail?.key||''; return; }
+      resetPanel(); if (!key) return;
+      setBusy(true); say($('message'),'正在讀取已繳交座號及檢核紀錄…');
+      try { const result=await rpc('getReviewAssignment',key); applyDetail(result); say($('message'),'已取得 '+result.eligible.length+' 位可檢核學生。'); }
+      catch (error) { $('assignment').value=''; say($('message'),'讀取失敗：'+(error?.message||'請重新整理'),true); }
+      finally { setBusy(false); }
+    }
+    async function save() {
+      if (!detail||!dirty||busy) return;
+      setBusy(true); say($('saveMessage'),'正在儲存…');
+      try {
+        const result=await rpc('saveReviewAssignment',{key:detail.key,revision:detail.revision,marks:[...marks.values()]});
+        applyDetail(result); say($('saveMessage'),'已儲存至雲端檢核紀錄。');
+      } catch (error) { say($('saveMessage'),'尚未確認儲存：'+(error?.message||'請再試一次')+'。目前修改仍保留。',true); }
+      finally { setBusy(false); }
+    }
+    $('refresh').addEventListener('click',loadList);
+    $('assignment').addEventListener('change',loadDetail);
+    $('passMode').addEventListener('click',()=>setMode('pass'));
+    $('failMode').addEventListener('click',()=>setMode('fail'));
+    $('batch').addEventListener('click',()=>{
+      if (busy||!detail) return;
+      const pending=detail.eligible.filter(seat=>!marks.has(seat));
+      if (pending.length && confirm('將 '+pending.length+' 位待檢核學生標記為通過，保留既有檢核結果。確定繼續嗎？')) {
+        pending.forEach(seat=>marks.set(seat,{seat,status:'pass',note:''}));
+        change(); render();
+      }
+    });
+    $('save').addEventListener('click',save);
+    window.addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue='';}});
+    loadList();
+  </script>
+</body>
+</html>
